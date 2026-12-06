@@ -9,6 +9,7 @@ import { leads } from "./routes/leads";
 import { sales } from "./routes/sales";
 import { calculator } from "./routes/calculator";
 import { productionProblems } from "./config-guard";
+import { createRestart, watchdog } from "./recover";
 import { applySecurityHeaders, clientErrorStatus } from "./security";
 
 // In production, refuse to start with a configuration that would fail quietly (no database,
@@ -23,6 +24,12 @@ if (process.env.NODE_ENV === "production") {
 }
 
 const port = Number(process.env.PORT ?? 4000);
+const restart = createRestart();
+/** A lost database connection: production restarts the process, local dev only rebuilds the client. */
+function recoverDb(reason: string) {
+  if (process.env.NODE_ENV === "production") restart(reason);
+  else resetDb();
+}
 /** The web app's origin(s), allowed to call this API from the browser. Comma-separated so both
  * the apex and www hostnames work before a www<->apex redirect is set up at the host. */
 const webOrigins = (process.env.WEB_ORIGIN ?? "http://localhost:3000").split(",").map((s) => s.trim()).filter(Boolean);
@@ -50,6 +57,9 @@ app.use((req, res, next) => {
   }
   next();
 });
+
+// After the body parsers, so a slow upload is not mistaken for a stuck database.
+app.use(watchdog(recoverDb));
 
 app.get("/", (_req, res) => {
   res.json({
@@ -80,7 +90,7 @@ app.get("/health/db", async (_req, res) => {
     res.json({ ok: true });
   } catch (error) {
     void logFailure("GET", "/health/db", error).catch(() => undefined);
-    if (isTransient(error) && !sandboxHint(error)) resetDb();
+    if (isTransient(error) && !sandboxHint(error)) recoverDb("database unreachable on /health/db");
     res.status(503).json({ ok: false });
   }
 });
@@ -125,8 +135,8 @@ const onError: ErrorRequestHandler = (error, req, res, _next) => {
     return;
   }
   if (isTransient(error)) {
-    // The connection died (Neon suspends idle databases). Build a fresh client; the next request works.
-    resetDb();
+    // The connection is gone; see recover.ts.
+    recoverDb(`database unreachable on ${req.method} ${req.path}`);
     res.status(503).setHeader("Retry-After", "1").json({ ok: false, error: "Database is reconnecting, try again" });
     return;
   }
