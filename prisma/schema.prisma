@@ -1,0 +1,318 @@
+// Database for Niirman's products, projects and order leads.
+// The site is English-only: content fields are single plain columns, no …En/…Bn pairs.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  // Neon's pooled connection (via PgBouncer) for normal queries.
+  url       = env("DATABASE_URL")
+  // Neon's direct connection, for commands that need a session (db push, migrate).
+  directUrl = env("DIRECT_URL")
+}
+
+enum ProductCategory {
+  cement
+  rod
+  bricks
+  tiles
+  sand_aggregate @map("sand-aggregate")
+  others
+}
+
+enum ProductBadge {
+  featured
+  in_stock @map("in-stock")
+  limited
+}
+
+enum ProjectStatus {
+  completed
+  ongoing
+  upcoming
+}
+
+enum ProjectType {
+  residential
+  commercial
+  religious
+  interior
+}
+
+/// How a project's main image is cropped, chosen at upload time; picks the detail page's layout.
+enum ProjectImageAspect {
+  landscape @map("16:9")
+  portrait  @map("9:16")
+}
+
+model Product {
+  id            String          @id @default(cuid())
+  slug          String          @unique
+  category      ProductCategory
+  name          String
+  brand         String
+  /// Price in taka per unit. Leave empty to show "Price on request".
+  price         Int?
+  unit          String
+  minOrder      Float           @default(1)
+  deliveryArea  String
+  badge         ProductBadge?
+  imageSrc      String          @default("/placeholder.svg")
+  imageAlt      String
+  featured      Boolean         @default(false)
+  /// Rich-text (HTML) write-up, for the market card and the product's own page.
+  description   String
+  /// Extra photos beyond imageSrc, as [{ src, alt }].
+  galleryJson   Json            @default("[]")
+  /// A simple spec sheet, as [{ label, value }].
+  specsJson     Json            @default("[]")
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  @@index([category])
+}
+
+model Project {
+  id          String        @id @default(cuid())
+  slug        String        @unique
+  name        String
+  location    String
+  status      ProjectStatus
+  type        ProjectType
+  /// Land size in katha. Optional.
+  landKatha   Float?
+  floors      Int?
+  imageSrc    String        @default("/placeholder.svg")
+  imageAlt    String
+  featured    Boolean       @default(false)
+  /// Rich-text (HTML) write-up, for the homepage card and the project's own page.
+  description String
+  /// Extra photos beyond imageSrc, as [{ src, alt }].
+  galleryJson Json          @default("[]")
+  /// How imageSrc is cropped, chosen at upload time; picks the detail page's layout.
+  imageAspect ProjectImageAspect @default(landscape)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+}
+
+/// A "Buy Now" order request. Sales are offline, so this only records who to call back.
+model OrderLead {
+  id            String   @id @default(cuid())
+  productId     String
+  productName   String
+  fullName      String
+  phone         String
+  whatsapp      String?
+  district      String
+  address       String
+  quantity      Float
+  unit          String
+  preferredDate String?
+  note          String?
+  createdAt     DateTime @default(now())
+  orders        Order[]
+
+  @@index([createdAt])
+}
+
+/// A general "send us a message" request from the Contact page. No product is involved.
+model InquiryLead {
+  id        String   @id @default(cuid())
+  fullName  String
+  phone     String
+  email     String?
+  subject   String
+  message   String
+  createdAt DateTime @default(now())
+  orders    Order[]
+
+  @@index([createdAt])
+}
+
+enum SalesCategory {
+  material
+  design
+  construction
+}
+
+enum SalesStatus {
+  draft
+  confirmed
+  completed
+  cancelled
+}
+
+enum MilestoneStatus {
+  planned
+  in_progress
+  done
+}
+
+enum PaymentMethod {
+  bank
+  mobile
+}
+
+model Order {
+  id                  String        @id @default(cuid())
+  serial              Int           @unique @default(autoincrement())
+  requestId           String        @unique
+  category            SalesCategory
+  status              SalesStatus   @default(draft)
+  customerName        String
+  phone               String?
+  email               String?
+  address             String?
+  notes               String?
+  orderedAt           DateTime      @default(now())
+  total               Decimal       @db.Decimal(18, 2)
+  sourceOrderLeadId   String?
+  sourceOrderLead     OrderLead?    @relation(fields: [sourceOrderLeadId], references: [id], onDelete: Restrict)
+  sourceInquiryLeadId String?
+  sourceInquiryLead   InquiryLead?  @relation(fields: [sourceInquiryLeadId], references: [id], onDelete: Restrict)
+  sourceCalUid        String?
+  sourceOccurredAt    DateTime?
+  sourceSnapshot      Json?
+  items               OrderItem[]
+  milestones          Milestone[]
+  payments            Payment[]
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  @@index([orderedAt])
+  @@index([status])
+  @@index([sourceOrderLeadId])
+  @@index([sourceInquiryLeadId])
+  @@index([sourceCalUid])
+}
+
+model OrderItem {
+  id          String  @id @default(cuid())
+  orderId     String
+  order       Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  description String
+  productId   String?
+  quantity    Decimal @db.Decimal(12, 3)
+  unit        String
+  unitPrice   Decimal @db.Decimal(18, 2)
+  sortOrder   Int
+
+  @@index([orderId])
+}
+
+model Milestone {
+  id          String          @id @default(cuid())
+  orderId     String
+  order       Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  title       String
+  dueAt       DateTime?
+  status      MilestoneStatus @default(planned)
+  completedAt DateTime?
+  note        String?
+  sortOrder   Int
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  @@index([orderId])
+}
+
+model Payment {
+  id             String        @id @default(cuid())
+  orderId        String
+  order          Order         @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  requestId      String        @unique
+  amount         Decimal       @db.Decimal(18, 2)
+  receivedAt     DateTime
+  method         PaymentMethod
+  reference      String
+  note           String?
+  voidedAt       DateTime?
+  voidReason     String?
+  createdAt      DateTime      @default(now())
+
+  @@index([orderId])
+  @@index([receivedAt])
+  @@index([method, reference])
+}
+
+/// Versioned, district-specific construction rates. Published rows are immutable.
+model CalculatorRateBook {
+  id           String               @id @default(cuid())
+  version      String
+  districtCode String
+  status       String               @default("draft")
+  effectiveAt  DateTime
+  reviewAt     DateTime
+  publishedAt  DateTime?
+  publishedBy  String?
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+  items        CalculatorRateItem[]
+
+  @@unique([districtCode, version])
+  @@index([districtCode, status, effectiveAt])
+}
+
+model CalculatorRateItem {
+  id             String             @id @default(cuid())
+  rateBookId     String
+  rateBook       CalculatorRateBook @relation(fields: [rateBookId], references: [id], onDelete: Cascade)
+  code           String
+  category       String
+  labelEn        String
+  labelBn        String
+  spec           String
+  unit           String
+  unitRateBDT    Decimal            @db.Decimal(18, 4)
+  mode           String
+  includes       Json
+  sourceRef      String
+  sourceDate     DateTime
+
+  @@unique([rateBookId, code])
+  @@index([category])
+}
+
+/// Engineer-reviewed quantity rules; JSON contains only validated declarative coefficients.
+model CalculatorProfile {
+  id               String   @id @default(cuid())
+  version          String
+  rateBookVersion  String
+  districtCode     String
+  status           String   @default("draft")
+  buildingType     String
+  structure        String
+  foundation       String
+  finish           String
+  scope            String
+  floorMin         Int
+  floorMax         Int
+  areaMinSqft      Decimal  @db.Decimal(18, 4)
+  areaMaxSqft      Decimal  @db.Decimal(18, 4)
+  effectiveAt      DateTime
+  reviewAt         DateTime
+  engineerApproval String
+  referenceBOQ     String
+  rulesJson        Json
+  publishedAt      DateTime?
+  publishedBy      String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([districtCode, version])
+  @@index([districtCode, status, buildingType, structure, foundation, finish, scope])
+}
+
+model CalculatorAudit {
+  id         String   @id @default(cuid())
+  entityType String
+  entityId   String
+  action     String
+  actor      String
+  detail     Json?
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId, createdAt])
+}
