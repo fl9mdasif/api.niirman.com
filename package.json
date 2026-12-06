@@ -9,6 +9,7 @@
     "start": "tsx --env-file-if-exists=.env src/index.ts",
     "build": "tsc --noEmit && esbuild src/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/index.js",
     "postinstall": "prisma generate",
+    "prepare": "pnpm run build",
     "test": "tsx --test \"src/**/*.test.ts\"",
     "db:push": "prisma db push",
     "db:seed": "tsx --env-file-if-exists=.env src/data/seed.ts",
