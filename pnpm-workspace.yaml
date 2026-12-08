@@ -3,3 +3,6 @@ allowBuilds:
   '@prisma/engines': true
   prisma: true
   esbuild: false
+
+overrides:
+  deepmerge-ts: ^8.0.2
