@@ -1,14 +1,16 @@
 import { z } from "zod";
-import { productBadges, productCategories, projectStatuses, projectTypes } from "./schemas";
+import { productBadges, projectStatuses, projectTypes } from "./schemas";
 
 // The admin forms submit flat fields that match the Prisma columns one-to-one: the site is
 // English-only, so there's one field per piece of content, no bilingual pairs.
 
 export const productInputSchema = z.object({
   slug: z.string().trim().min(1).regex(/^[a-z0-9-]+$/, "Lowercase letters, numbers and hyphens only"),
-  category: z.enum(productCategories),
+  /** Slug of an existing category. */
+  category: z.string().trim().min(1),
   name: z.string().trim().min(1),
-  brand: z.string().trim().min(1),
+  /** At least one brand; the first one's name is stored as the product's display `brand`. */
+  brands: z.array(z.object({ name: z.string().trim().min(1), logoSrc: z.string().trim().min(1).nullable().default(null) })).min(1).max(12),
   description: z.string().trim().min(1),
   price: z.number().positive().nullable(),
   unit: z.string().trim().min(1),
@@ -20,6 +22,12 @@ export const productInputSchema = z.object({
   featured: z.boolean(),
 });
 export type ProductInput = z.infer<typeof productInputSchema>;
+
+export const categoryInputSchema = z.object({
+  name: z.string().trim().min(1).max(60),
+  imageSrc: z.string().trim().min(1).nullable().default(null),
+});
+export type CategoryInput = z.infer<typeof categoryInputSchema>;
 
 export const projectInputSchema = z.object({
   /** Optional and free-form: the route turns it (or the name) into a lowercase-hyphen slug. */

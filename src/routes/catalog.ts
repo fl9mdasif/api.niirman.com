@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { db } from "../db";
 import { products as placeholderProducts, projects as placeholderProjects } from "../data/placeholders";
-import { toProduct, toProject } from "../data/map";
+import { toCategory, toProduct, toProject } from "../data/map";
 
 /** `?featured=true` keeps only featured items; anything else returns the full list. */
 const featuredOnly = (query: unknown) => query === "true";
@@ -25,13 +25,31 @@ catalog.get("/products", async (req, res, next) => {
   }
 });
 
+// The product categories, in the admin's order, each with how many products it holds.
+catalog.get("/categories", async (_req, res, next) => {
+  try {
+    if (!db) {
+      res.json([]);
+      return;
+    }
+    const [rows, counts] = await Promise.all([
+      db.category.findMany({ orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] }),
+      db.product.groupBy({ by: ["categorySlug"], _count: { _all: true } }),
+    ]);
+    const countOf = new Map(counts.map((c) => [c.categorySlug, c._count._all]));
+    res.json(rows.map((row) => toCategory(row, countOf.get(row.slug) ?? 0)));
+  } catch (error) {
+    next(error);
+  }
+});
+
 catalog.get("/projects", async (req, res, next) => {
   try {
     const onlyFeatured = featuredOnly(req.query.featured);
     if (db) {
       const rows = await db.project.findMany({
         where: onlyFeatured ? { featured: true } : undefined,
-        orderBy: { createdAt: "desc" },
+        orderBy: [{ sortOrder: "asc" }, { createdAt: "desc" }],
       });
       res.json(rows.map(toProject));
       return;

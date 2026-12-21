@@ -17,9 +17,10 @@ async function main() {
   for (const p of products) {
     const data = {
       slug: p.slug,
-      category: dbEnum(p.category) as never,
+      categorySlug: p.category,
       name: p.name,
       brand: p.brand,
+      brandsJson: p.brands.map((b) => ({ name: b.name, logoSrc: b.logo?.src ?? null })),
       description: p.description,
       price: p.price,
       unit: p.unit,

@@ -8,6 +8,7 @@ import { catalog } from "./routes/catalog";
 import { leads } from "./routes/leads";
 import { sales } from "./routes/sales";
 import { calculator } from "./routes/calculator";
+import { homepage } from "./routes/homepage";
 import { productionProblems } from "./config-guard";
 import { createRestart, watchdog } from "./recover";
 import { applySecurityHeaders, clientErrorStatus } from "./security";
@@ -100,6 +101,7 @@ app.use(leads);
 app.use(admin);
 app.use(sales);
 app.use(calculator);
+app.use(homepage);
 
 app.use((_req, res) => {
   res.status(404).json({ ok: false, error: "Not found" });

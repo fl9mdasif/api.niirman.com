@@ -1,13 +1,13 @@
 import { z } from "zod";
-import type { Product as DbProduct, Project as DbProject } from "@prisma/client";
-import { imageSchema, specItemSchema, type Product, type Project } from "../schemas";
+import type { Category as DbCategory, Product as DbProduct, Project as DbProject } from "@prisma/client";
+import { imageSchema, productBrandSchema, specItemSchema, type Category, type Product, type Project } from "../schemas";
 
 // Prisma returns enum identifiers; the website expects the hyphenated strings.
-const category = { cement: "cement", rod: "rod", bricks: "bricks", tiles: "tiles", sand_aggregate: "sand-aggregate", others: "others" } as const;
 const badge = { featured: "featured", in_stock: "in-stock", limited: "limited" } as const;
 const imageAspect = { landscape: "16:9", portrait: "9:16" } as const;
 
 const galleryJsonSchema = z.array(z.object({ src: z.string().min(1), alt: z.string().min(1) }));
+const brandsJsonSchema = z.array(z.object({ name: z.string().min(1), logoSrc: z.string().min(1).nullish() }));
 const specsJsonSchema = z.array(z.object({ label: z.string().min(1), value: z.string().min(1) }));
 
 /** Parses a gallery/specs JSON column; a malformed value (hand-edited in a DB tool) becomes []. */
@@ -23,14 +23,28 @@ function parseSpecs(value: unknown): z.infer<typeof specItemSchema>[] {
   return result.data;
 }
 
+/** A malformed or empty brand list falls back to the single `brand` name. */
+function parseBrands(value: unknown, fallback: string): z.infer<typeof productBrandSchema>[] {
+  const result = brandsJsonSchema.safeParse(value);
+  const list = result.success ? result.data : [];
+  if (list.length === 0) return [{ name: fallback, logo: null }];
+  return list.map((b) => ({ name: b.name, logo: b.logoSrc ? { src: b.logoSrc, alt: b.name } : null }));
+}
+
+/** Turns a Category row into the shape the website uses. */
+export function toCategory(row: DbCategory, productCount = 0): Category {
+  return { id: row.id, slug: row.slug, name: row.name, image: row.imageSrc, productCount };
+}
+
 /** Turns a Product row into the shape the website uses. */
 export function toProduct(row: DbProduct): Product {
   return {
     id: row.id,
     slug: row.slug,
-    category: category[row.category],
+    category: row.categorySlug,
     name: row.name,
     brand: row.brand,
+    brands: parseBrands(row.brandsJson, row.brand),
     price: row.price,
     unit: row.unit,
     minOrder: row.minOrder,

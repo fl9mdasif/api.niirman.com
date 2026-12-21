@@ -1,7 +1,9 @@
 import { Router } from "express";
 import { Prisma } from "@prisma/client";
+import { z } from "zod";
 import { requireAdminSecret } from "../admin-auth";
 import {
+  categoryInputSchema,
   imageAspectToDb,
   productInputSchema,
   projectInputSchema,
@@ -10,7 +12,7 @@ import {
   type ProjectInput,
 } from "../admin-input";
 import { db } from "../db";
-import { toProduct, toProject } from "../data/map";
+import { toCategory, toProduct, toProject } from "../data/map";
 import { slugify, uniqueSlug } from "../slug";
 
 export const admin = Router();
@@ -24,9 +26,10 @@ function requireDb(res: import("express").Response) {
 
 const toProductRow = (input: ProductInput) => ({
   slug: input.slug,
-  category: toDbEnum(input.category) as never,
+  categorySlug: input.category,
   name: input.name,
-  brand: input.brand,
+  brand: input.brands[0]!.name,
+  brandsJson: input.brands,
   description: input.description,
   price: input.price,
   unit: input.unit,
@@ -61,8 +64,95 @@ const resolveProjectSlug = (database: NonNullable<typeof db>, input: ProjectInpu
     return found !== null && found.id !== excludeId;
   });
 
+const categoryExists = async (database: NonNullable<typeof db>, slug: string) =>
+  (await database.category.findUnique({ where: { slug }, select: { id: true } })) !== null;
+
 /** Prisma's "unique constraint failed" code, almost always a duplicate slug here. */
 const isUniqueConflict = (error: unknown) => error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
+
+// --- Categories ---------------------------------------------------------------
+
+admin.get("/admin/categories", async (_req, res, next) => {
+  try {
+    const database = requireDb(res);
+    if (!database) return;
+    const [rows, counts] = await Promise.all([
+      database.category.findMany({ orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] }),
+      database.product.groupBy({ by: ["categorySlug"], _count: { _all: true } }),
+    ]);
+    const countOf = new Map(counts.map((c) => [c.categorySlug, c._count._all]));
+    res.json(rows.map((row) => toCategory(row, countOf.get(row.slug) ?? 0)));
+  } catch (error) {
+    next(error);
+  }
+});
+
+admin.post("/admin/categories", async (req, res, next) => {
+  const result = categoryInputSchema.safeParse(req.body);
+  if (!result.success) {
+    res.status(400).json({ ok: false, issues: result.error.issues });
+    return;
+  }
+  try {
+    const database = requireDb(res);
+    if (!database) return;
+    const slug = await uniqueSlug(slugify(result.data.name, "category"), async (candidate) => {
+      return (await database.category.findUnique({ where: { slug: candidate }, select: { id: true } })) !== null;
+    });
+    const last = await database.category.aggregate({ _max: { sortOrder: true } });
+    const row = await database.category.create({
+      data: { slug, name: result.data.name, imageSrc: result.data.imageSrc, sortOrder: (last._max.sortOrder ?? -1) + 1 },
+    });
+    res.status(201).json(toCategory(row));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// The slug stays fixed on rename: products and links point at it.
+admin.put("/admin/categories/:id", async (req, res, next) => {
+  const result = categoryInputSchema.safeParse(req.body);
+  if (!result.success) {
+    res.status(400).json({ ok: false, issues: result.error.issues });
+    return;
+  }
+  try {
+    const database = requireDb(res);
+    if (!database) return;
+    const row = await database.category.update({
+      where: { id: req.params.id },
+      data: { name: result.data.name, imageSrc: result.data.imageSrc },
+    });
+    res.json(toCategory(row));
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+      res.status(404).json({ ok: false, error: "Not found" });
+      return;
+    }
+    next(error);
+  }
+});
+
+admin.delete("/admin/categories/:id", async (req, res, next) => {
+  try {
+    const database = requireDb(res);
+    if (!database) return;
+    const row = await database.category.findUnique({ where: { id: req.params.id } });
+    if (!row) {
+      res.status(404).json({ ok: false, error: "Not found" });
+      return;
+    }
+    const inUse = await database.product.count({ where: { categorySlug: row.slug } });
+    if (inUse > 0) {
+      res.status(409).json({ ok: false, error: `${inUse} product(s) still use this category. Move or delete them first.` });
+      return;
+    }
+    await database.category.delete({ where: { id: row.id } });
+    res.status(204).end();
+  } catch (error) {
+    next(error);
+  }
+});
 
 // --- Products ---------------------------------------------------------------
 
@@ -86,6 +176,10 @@ admin.post("/admin/products", async (req, res, next) => {
   try {
     const database = requireDb(res);
     if (!database) return;
+    if (!(await categoryExists(database, result.data.category))) {
+      res.status(400).json({ ok: false, error: "That category does not exist" });
+      return;
+    }
     const row = await database.product.create({ data: toProductRow(result.data) });
     res.status(201).json(toProduct(row));
   } catch (error) {
@@ -106,6 +200,10 @@ admin.put("/admin/products/:id", async (req, res, next) => {
   try {
     const database = requireDb(res);
     if (!database) return;
+    if (!(await categoryExists(database, result.data.category))) {
+      res.status(400).json({ ok: false, error: "That category does not exist" });
+      return;
+    }
     const row = await database.product.update({ where: { id: req.params.id }, data: toProductRow(result.data) });
     res.json(toProduct(row));
   } catch (error) {
@@ -138,11 +236,32 @@ admin.delete("/admin/products/:id", async (req, res, next) => {
 
 // --- Projects ----------------------------------------------------------------
 
+const projectOrderSchema = z.object({ ids: z.array(z.string().min(1)).min(1).max(500) });
+
+// Registered before "/admin/projects/:id", which would otherwise take "order" for an id.
+admin.put("/admin/projects/order", async (req, res, next) => {
+  const result = projectOrderSchema.safeParse(req.body);
+  if (!result.success) {
+    res.status(400).json({ ok: false, issues: result.error.issues });
+    return;
+  }
+  try {
+    const database = requireDb(res);
+    if (!database) return;
+    await database.$transaction(
+      result.data.ids.map((id, sortOrder) => database.project.updateMany({ where: { id }, data: { sortOrder } })),
+    );
+    res.status(204).end();
+  } catch (error) {
+    next(error);
+  }
+});
+
 admin.get("/admin/projects", async (_req, res, next) => {
   try {
     const database = requireDb(res);
     if (!database) return;
-    const rows = await database.project.findMany({ orderBy: { createdAt: "desc" } });
+    const rows = await database.project.findMany({ orderBy: [{ sortOrder: "asc" }, { createdAt: "desc" }] });
     res.json(rows.map(toProject));
   } catch (error) {
     next(error);
